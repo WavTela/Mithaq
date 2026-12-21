@@ -72,6 +72,17 @@ fn unknown_issuer_is_invalid() {
     assert!(!client.is_valid_issuer(&stranger, &symbol_short!("kyc")));
 }
 
+#[test]
+fn missing_issuer_record_defaults_to_inactive() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, client) = deploy_issuer_registry(&env);
+    let missing = Address::generate(&env);
+
+    assert!(!client.is_valid_issuer(&missing, &symbol_short!("kyc")));
+    assert!(!client.is_valid_issuer_key(&missing, &BytesN::from_array(&env, &key(1))));
+}
+
 // ── Property-based tests ──────────────────────────────────
 
 /// Property: A revoked issuer is never valid for any credential type.
@@ -1430,9 +1441,16 @@ fn get_issuer_keys_reports_the_current_key_first() {
     assert_eq!(keys.get(0).unwrap().valid_until, 0);
     assert!(!keys.get(0).unwrap().revoked);
     assert!(client.is_valid_issuer_key(&issuer, &k0));
+}
 
-    // Unknown issuers have no key set.
-    assert!(client.get_issuer_keys(&Address::generate(&env)).is_empty());
+#[test]
+#[should_panic(expected = "Contract, #2")]
+fn get_issuer_keys_rejects_unknown_issuer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, client) = deploy_issuer_registry(&env);
+
+    client.get_issuer_keys(&Address::generate(&env));
 }
 
 #[test]
