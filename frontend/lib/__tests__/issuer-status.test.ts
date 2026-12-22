@@ -149,6 +149,22 @@ describe("checkIssuerStatus", () => {
     expect(mockSimulateTransaction).toHaveBeenCalledTimes(1);
   });
 
+  it("returns 'unknown' when the issuer record is missing", async () => {
+    queueSim(false); // is_valid_issuer → false
+    queueSim(null); // get_issuer → missing record
+
+    const status = await checkIssuerStatus(ISSUER_ID, "kyc", PUB_X, PUB_Y, SIM_ACCOUNT);
+    expect(status).toBe("unknown");
+  });
+
+  it("returns 'unknown' when the key check simulation fails", async () => {
+    queueSim(true); // is_valid_issuer → true
+    mockGetAccount.mockRejectedValueOnce(new Error("network error"));
+
+    const status = await checkIssuerStatus(ISSUER_ID, "kyc", PUB_X, PUB_Y, SIM_ACCOUNT);
+    expect(status).toBe("unknown");
+  });
+
   it("returns 'unknown' when is_valid_issuer returns null (simulation error)", async () => {
     // Simulate a simulation error response (no result).
     mockGetAccount.mockResolvedValueOnce({ id: SIM_ACCOUNT, sequence: "0" });

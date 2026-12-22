@@ -233,9 +233,11 @@ export async function checkIssuerStatus(
         simulationAccount,
         contract.call("get_issuer", Address.fromString(issuerId).toScVal()),
       );
-      if (record?.revoked) return "issuer_revoked";
+      if (!record) return "unknown";
+      if (record.revoked) return "issuer_revoked";
     } catch {
-      // If we can't tell, fall through to issuer_revoked as the safer signal.
+      // If we can't tell, report unknown rather than guessing a verdict.
+      return "unknown";
     }
     return "key_revoked";
   }
@@ -268,10 +270,11 @@ export async function checkIssuerStatus(
       ),
     );
   } catch {
-    // Key check failed — treat as active so we don't block unnecessarily.
-    return "active";
+    // Missing or unreadable key data must not grant active status.
+    return "unknown";
   }
 
+  if (keyValid === null) return "unknown";
   if (keyValid === false) return "key_retired";
   return "active";
 }

@@ -129,7 +129,10 @@ pub struct EventIssuerKeyRevoked {
 const DAY_IN_LEDGERS: u32 = 17280;
 const BUMP_THRESHOLD: u32 = 30 * DAY_IN_LEDGERS;
 const ENTRY_TTL: u32 = 120 * DAY_IN_LEDGERS;
-const ADMIN_ROLE: Symbol = symbol_short!("admin");
+/// Shared role name for every issuer-management check in this contract.
+/// The registry's authorized role is `admin`; defining it once keeps all
+/// role checks on the same symbol value.
+const ISSUER_ROLE: Symbol = symbol_short!("admin");
 
 #[contracttype]
 #[derive(Clone)]
@@ -266,7 +269,7 @@ impl IssuerRegistry {
         // Seed the admin role with the deployer so the contract works out of the
         // box; further roles can be delegated via `grant_role`.
         let mut roles: Map<Symbol, Address> = Map::new(&env);
-        roles.set(ADMIN_ROLE, admin);
+        roles.set(ISSUER_ROLE, admin);
         env.storage().instance().set(&DataKey::Roles, &roles);
     }
 
@@ -290,7 +293,7 @@ impl IssuerRegistry {
         pubkey: BytesN<64>,
         credential_types: Vec<Symbol>,
     ) {
-        Self::require_role(&env, &ADMIN_ROLE);
+        Self::require_role(&env, &ISSUER_ROLE);
         let key = DataKey::Issuer(issuer_id.clone());
         // Re-registration may update credential types (or un-revoke), but a new
         // pubkey must go through `rotate_issuer_key`: silently swapping it here
@@ -351,7 +354,7 @@ impl IssuerRegistry {
     // value-based publish to stay consistent with the rest of the codebase.
     #[allow(deprecated)]
     pub fn revoke_issuer(env: Env, issuer_id: Address) {
-        Self::require_role(&env, &ADMIN_ROLE);
+        Self::require_role(&env, &ISSUER_ROLE);
         let key = DataKey::Issuer(issuer_id.clone());
         let mut issuer: Issuer = env
             .storage()
@@ -448,22 +451,24 @@ impl IssuerRegistry {
     /// True iff `issuer_id` is registered, not revoked, and trusted for
     /// `credential_type`.
     ///
+    /// A missing issuer record is treated as inactive and returns false.
+    ///
     /// A false result also covers an issuer whose current signing key was
     /// emergency-revoked: it cannot issue anything until an admin rotates it to
     /// a new key. Use [`is_valid_issuer_key`] to check a specific proof's key.
     pub fn is_valid_issuer(env: Env, issuer_id: Address, credential_type: Symbol) -> bool {
-        match env
+        let issuer: Issuer = match env
             .storage()
             .persistent()
-            .get::<_, Issuer>(&DataKey::Issuer(issuer_id.clone()))
+            .get(&DataKey::Issuer(issuer_id.clone()))
         {
-            Some(issuer) => {
-                !issuer.revoked
-                    && !Self::current_key_revoked(&env, &issuer_id)
-                    && issuer.credential_types.contains(&credential_type)
-            }
-            None => false,
-        }
+            Some(issuer) => issuer,
+            // Missing record: default to inactive, never active.
+            None => return false,
+        };
+        !issuer.revoked
+            && !Self::current_key_revoked(&env, &issuer_id)
+            && issuer.credential_types.contains(&credential_type)
     }
 
     // ── Key set management ──────────────────────────────────────────────────
@@ -498,7 +503,7 @@ impl IssuerRegistry {
         new_pubkey: BytesN<64>,
         old_key_valid_until: u64,
     ) {
-        Self::require_role(&env, &ADMIN_ROLE);
+        Self::require_role(&env, &ISSUER_ROLE);
         let issuer_key = DataKey::Issuer(issuer_id.clone());
         let mut issuer: Issuer = env
             .storage()
@@ -575,7 +580,7 @@ impl IssuerRegistry {
     /// exact case this exists for.
     #[allow(deprecated)]
     pub fn revoke_issuer_key(env: Env, issuer_id: Address, pubkey: BytesN<64>) {
-        Self::require_role(&env, &ADMIN_ROLE);
+        Self::require_role(&env, &ISSUER_ROLE);
         let issuer: Issuer = env
             .storage()
             .persistent()
@@ -681,7 +686,7 @@ impl IssuerRegistry {
     /// (a keeper job is the usual answer) for issuers with long validity
     /// windows, ideally before `BUMP_THRESHOLD` ledgers have elapsed.
     pub fn refresh_issuer_keys_ttl(env: Env, issuer_id: Address) {
-        Self::require_role(&env, &ADMIN_ROLE);
+        Self::require_role(&env, &ISSUER_ROLE);
         let issuer_key = DataKey::Issuer(issuer_id.clone());
         if !env.storage().persistent().has(&issuer_key) {
             panic_with_error!(&env, Error::IssuerNotFound);
@@ -705,7 +710,11 @@ impl IssuerRegistry {
     }
 
     /// The issuer's full key set: the current signing key first, then retired
-    /// keys oldest-first. Empty vector for an unknown issuer.
+    /// keys oldest-first.
+    ///
+    /// Panics with `IssuerNotFound` when the issuer has no stored key data, so
+    /// a missing issuer is reported as a dedicated not-found error instead of
+    /// an empty key set.
     ///
     /// The current key is reported with `retired_at == 0`, `valid_until == 0`
     /// (it has no scheduled expiry) and `revoked` set when the current key was
@@ -718,7 +727,7 @@ impl IssuerRegistry {
             .get(&DataKey::Issuer(issuer_id.clone()))
         {
             Some(i) => i,
-            None => return Vec::new(&env),
+            None => panic_with_error!(&env, Error::IssuerNotFound),
         };
         let mut out: Vec<IssuerKey> = Vec::new(&env);
         out.push_back(IssuerKey {
@@ -740,7 +749,7 @@ impl IssuerRegistry {
         url: Option<String>,
         logo: Option<String>,
     ) {
-        Self::require_role(&env, &ADMIN_ROLE);
+        Self::require_role(&env, &ISSUER_ROLE);
         if !env
             .storage()
             .persistent()
